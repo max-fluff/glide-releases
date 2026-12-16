@@ -59,7 +59,7 @@ jobs:
       - name: Build (with the uiAccess manifest)
         env:
           GLIDE_UIACCESS: "1"
-        run: cargo build --release --locked -p glide-agent --message-format short
+        run: cargo build --release --locked -p glide-agent -p glide-service --message-format short
       - name: Signing certificate
         env:
           P12: ${{ secrets.SIGNING_P12_BASE64 }}
@@ -83,10 +83,11 @@ jobs:
             Sort-Object FullName -Descending | Select-Object -First 1
           "SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
           "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
-      - name: Sign glide.exe
+      - name: Sign glide.exe and glide-service.exe
         run: |
           & $env:SIGNTOOL sign /sha1 $env:SIGN_THUMBPRINT /fd SHA256 `
-            /tr http://timestamp.digicert.com /td SHA256 target\release\glide.exe
+            /tr http://timestamp.digicert.com /td SHA256 `
+            target\release\glide.exe target\release\glide-service.exe
           if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
       - name: Inno Setup
         run: |
@@ -114,7 +115,8 @@ jobs:
           $sign = "/Sglide=`$q$env:SIGNTOOL`$q sign /sha1 $env:SIGN_THUMBPRINT /fd SHA256 " +
             "/tr http://timestamp.digicert.com /td SHA256 `$f"
           & $env:ISCC /Q /DSign $sign "/DAppVersion=$version" `
-            "/DExe=$pwd\target\release\glide.exe" "/DOutputDir=$pwd\dist" installer\windows\glide.iss
+            "/DExe=$pwd\target\release\glide.exe" `
+            "/DServiceExe=$pwd\target\release\glide-service.exe" "/DOutputDir=$pwd\dist" installer\windows\glide.iss
           if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
           Copy-Item target\release\glide.exe dist\glide-windows-x64.exe
           foreach ($f in Get-ChildItem dist\*.exe) {
