@@ -24,7 +24,8 @@ Download the [latest release](https://github.com/max-fluff/glide-releases/releas
 - The clipboard is shared: text, images and files. Big files are transferred when you paste them. Passwords copied from password managers stay on their machine.
 - You can drag files, text and images to the edge of the screen and drop them on the other machine.
 - You can send files from the right-click menu (Send to in Explorer, Services in Finder). They end up in Downloads on the other machine.
-- You can watch another machine's screen in a window. Turn this on in General on that machine first.
+- You can see another machine's screen in a window, zoom in, and control it from there. The other machine asks its user first, unless you turned this on in General there. A machine without a monitor doesn't ask.
+- You can share folders. On the other machines they show up in Explorer and Finder, and files can be opened and copied from there, but not changed.
 - The mouse and keyboard of another machine also work on the Windows lock screen and in UAC prompts.
 - Hotkeys switch to a machine by its number, lock the cursor on the current machine, or turn on game mode. On Windows, glide notices games by itself.
 - glide can wake a sleeping machine when you move the cursor to it, if its network card supports Wake-on-LAN. It can also lock all machines when one of them locks. The others don't fall asleep while you use one of them.
@@ -46,7 +47,7 @@ The app isn't notarized by Apple, so macOS blocks it the first time. Go to Syste
 
 Then allow glide in Privacy & Security under Accessibility and Input Monitoring, and start it again. You don't have to do this again after updates. Screen Recording is only needed to show the Mac's screen on other machines.
 
-To paste or drop files from another machine on the Mac, turn on glide in System Settings > General > Login Items & Extensions > File Providers. This needs macOS 15 or later.
+To paste or drop files from another machine on the Mac, or to open its shared folders, turn on glide in System Settings > General > Login Items & Extensions > File Providers. This needs macOS 15 or later.
 
 ## Getting started
 
@@ -80,6 +81,10 @@ A hotkey works on the machine whose keyboard you press it on, wherever the curso
 
 If a key gets stuck or the cursor doesn't come back, press Ctrl+Alt+Shift+Esc (Ctrl+Option+Shift+Esc on the Mac). The keyboard and mouse go back to the machine you pressed it on.
 
+## Shared folders
+
+On the machine that has the folder, open General and click Add folder under Folders. On the other machines, click Folders next to that machine on the Machines page. The folders are also in the side pane of Explorer, under glide, and in the Finder sidebar, under Folders. Each machine has its own folder there, named as in glide. All paired machines can open what you share.
+
 ## Security
 
 glide doesn't use accounts or outside servers. The machines connect to each other directly. Each machine has its own certificate, and glide only accepts input and clipboard data from machines you paired with the code. Connections are encrypted with TLS 1.3, over QUIC or over TCP when UDP is blocked.
@@ -87,6 +92,8 @@ glide doesn't use accounts or outside servers. The machines connect to each othe
 ## Limitations
 
 - Without the glide service, other machines can't control the Windows lock screen, UAC prompts or the Ctrl+Alt+Del screen.
+- A Windows PC without a monitor has no screen to show. Connect an HDMI dummy plug or install a virtual display driver.
+- In the window with another machine's screen, the Windows key, Alt+Tab and Cmd+Tab still work on your own machine.
 - On the Mac, glide can't tell when a game is running. Use the game mode hotkey.
 - On the Mac, the cursor stays on the Mac while Secure Input is on: a password field has focus, or Secure Keyboard Entry is turned on in Terminal. The glide window says so.
 
