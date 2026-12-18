@@ -46,6 +46,9 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/display-driver.yml
+    # Its job takes the secrets of the "release" environment, which a called
+    # workflow sees only when the caller hands its secrets on.
+    secrets: inherit
     with:
       ref: ${{ inputs.tag }}
       optional: true
