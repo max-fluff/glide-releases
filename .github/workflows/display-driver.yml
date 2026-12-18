@@ -1,0 +1,140 @@
+# Builds the Virtual Display Driver (github.com/VirtualDrivers/
+# Virtual-Display-Driver, MIT) from a pinned commit and signs it with the
+# project's code signing certificate, which glide's installer makes trusted
+# on each machine. An experiment: whether Windows loads this user-mode
+# display driver signed so. The package stays a run artifact.
+#
+#   gh workflow run display-driver.yml -R max-fluff/glide-releases
+#
+# Secrets, in the "release" environment (deployments from main only):
+#   SIGNING_P12_BASE64    signing key and certificate (PKCS#12, base64)
+#   SIGNING_P12_PASSWORD  its password
+name: Display driver
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit of VirtualDrivers/Virtual-Display-Driver"
+        required: true
+        default: dc71c439285e29959c10c7597387a713bebdb42d
+
+permissions: {}
+
+env:
+  DRIVER_REPO: VirtualDrivers/Virtual-Display-Driver
+  SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
+  UMDF_VERSION: "2.25"
+  # The Windows SDK and WDK 28000, as the driver's own CI takes them.
+  SDK_URL: https://go.microsoft.com/fwlink/p/?linkid=2382519
+  WDK_URL: https://go.microsoft.com/fwlink/p/?LinkId=2388152
+
+jobs:
+  x64:
+    runs-on: windows-2025-vs2026
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.DRIVER_REPO }}
+          ref: ${{ inputs.ref }}
+          submodules: true
+          persist-credentials: false
+      - name: MSBuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+        with:
+          msbuild-architecture: x64
+      - name: Windows SDK and WDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($url in @($env:SDK_URL, $env:WDK_URL)) {
+            $setup = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString() + '.exe')
+            Invoke-WebRequest $url -OutFile $setup
+            $sig = Get-AuthenticodeSignature $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
+              throw "Not signed by Microsoft: $url"
+            }
+            $p = Start-Process $setup -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -notin 0, 3010) { throw "$url exited with $($p.ExitCode)" }
+          }
+          $kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+          $sdk = Get-ChildItem (Join-Path $kits 'Include') -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+              (Test-Path (Join-Path $_.FullName 'um\iddcx\1.11\IddCx.h')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $sdk) { throw 'No SDK with the IddCx headers' }
+          "KITS=$kits" >> $env:GITHUB_ENV
+          "SDK_VERSION=$($sdk.Name)" >> $env:GITHUB_ENV
+      - name: Build
+        run: |
+          $minor = ($env:UMDF_VERSION -split '\.')[1]
+          $now = [DateTime]::UtcNow
+          $version = '{0}.{1}.{2}.{3}' -f ($now.Year % 100), $now.Month, $now.Day, $env:GITHUB_RUN_NUMBER
+          $date = $now.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
+          msbuild "$env:SOLUTION" /m /t:Build /p:Configuration=Release /p:Platform=x64 `
+            /p:WindowsSdkDir="$env:KITS" /p:WindowsTargetPlatformVersion="$env:SDK_VERSION" `
+            /p:UMDF_VERSION_MINOR="$minor" /p:VddDriverVersion="$version" /p:VddDriverDate="$date" `
+            /p:EnableInfVerif=false /p:RunApiValidator=false /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { throw 'msbuild failed' }
+      - name: Signing certificate
+        env:
+          P12: ${{ secrets.SIGNING_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+        run: |
+          # Into the user's store, so signtool signs by thumbprint and the
+          # password never reaches a command line.
+          $pfx = Join-Path $env:RUNNER_TEMP 'identity.p12'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:P12))
+          try {
+            $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+              $pfx, $env:P12_PASSWORD, 'UserKeySet, PersistKeySet')
+          } finally {
+            Remove-Item $pfx -Force
+          }
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
+          $store.Open('ReadWrite')
+          $store.Add($cert)
+          $store.Close()
+          "SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+      - name: Sign
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Get-ChildItem (Join-Path $env:KITS 'bin') -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and
+              (Test-Path (Join-Path $_.FullName 'x86\Inf2Cat.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (-not $bin) { throw 'No Inf2Cat' }
+          $signtool = Join-Path $bin.FullName 'x64\signtool.exe'
+          $inf2cat = Join-Path $bin.FullName 'x86\Inf2Cat.exe'
+          $out = 'Virtual Display Driver (HDR)\x64\Release\MttVDD'
+          $pkg = Join-Path $pwd 'package'
+          New-Item -ItemType Directory $pkg | Out-Null
+          foreach ($f in 'MttVDD.dll', 'MttVDD.inf', 'vdd_settings.xml') {
+            Copy-Item -LiteralPath (Join-Path $out $f) -Destination $pkg
+          }
+          Copy-Item LICENSE (Join-Path $pkg 'LICENSE.txt')
+          $sign = { param($file)
+            & $signtool sign /sha1 $env:SIGN_THUMBPRINT /fd SHA256 `
+              /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on $file" }
+          }
+          # The dll first: the catalog holds its hash as signed.
+          & $sign (Join-Path $pkg 'MttVDD.dll')
+          & $inf2cat /driver:$pkg /os:10_X64 /uselocaltime
+          if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
+          & $sign (Join-Path $pkg 'MttVDD.cat')
+          foreach ($f in 'MttVDD.dll', 'MttVDD.cat') {
+            $sig = Get-AuthenticodeSignature (Join-Path $pkg $f)
+            if ($sig.SignerCertificate.Thumbprint -ne $env:SIGN_THUMBPRINT) {
+              throw "$f is not signed by the project's certificate"
+            }
+          }
+          Get-ChildItem $pkg | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: display-driver-x64
+          path: package/*
+          retention-days: 14
