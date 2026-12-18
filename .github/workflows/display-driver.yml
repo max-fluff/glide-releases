@@ -1,12 +1,16 @@
-# Builds the Virtual Display Driver (github.com/VirtualDrivers/
-# Virtual-Display-Driver, MIT) from a pinned commit and signs it with the
-# project's code signing certificate, which glide's installer makes trusted
-# on each machine. An experiment: whether Windows loads this user-mode
-# display driver signed so. The package stays a run artifact.
+# Builds glide's virtual display driver (drivers/windows/display in the
+# private source, max-fluff/glide, derived from the MIT Virtual Display
+# Driver) and signs it with the project's code signing certificate, which
+# glide's installer makes trusted on each machine. x64 only. The package
+# (glide-display.inf, .dll, .cat) is the artifact display-driver-x64.
 #
-#   gh workflow run display-driver.yml -R max-fluff/glide-releases
+# By hand, for any ref of the source:
+#   gh workflow run display-driver.yml -R max-fluff/glide-releases -f ref=<branch, tag or commit>
+# release.yml calls it for the tag it releases and puts the package into the
+# Windows installer.
 #
 # Secrets, in the "release" environment (deployments from main only):
+#   GLIDE_SOURCE_KEY      read-only deploy key of max-fluff/glide
 #   SIGNING_P12_BASE64    signing key and certificate (PKCS#12, base64)
 #   SIGNING_P12_PASSWORD  its password
 name: Display driver
@@ -15,17 +19,22 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Commit of VirtualDrivers/Virtual-Display-Driver"
+        description: "Branch, tag or commit of max-fluff/glide"
         required: true
-        default: dc71c439285e29959c10c7597387a713bebdb42d
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or commit of max-fluff/glide"
+        type: string
+        required: true
 
 permissions: {}
 
 env:
-  DRIVER_REPO: VirtualDrivers/Virtual-Display-Driver
-  SOLUTION: Virtual Display Driver (HDR)/MttVDD.sln
+  SOURCE_REPO: max-fluff/glide
+  PROJECT: drivers/windows/display
   UMDF_VERSION: "2.25"
-  # The Windows SDK and WDK 28000, as the driver's own CI takes them.
+  # The Windows SDK and WDK 28000.
   SDK_URL: https://go.microsoft.com/fwlink/p/?linkid=2382519
   WDK_URL: https://go.microsoft.com/fwlink/p/?LinkId=2388152
 
@@ -39,10 +48,15 @@ jobs:
       - name: Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ env.DRIVER_REPO }}
+          repository: ${{ env.SOURCE_REPO }}
           ref: ${{ inputs.ref }}
-          submodules: true
+          ssh-key: ${{ secrets.GLIDE_SOURCE_KEY }}
           persist-credentials: false
+      - name: Project
+        run: |
+          if (-not (Test-Path (Join-Path $env:PROJECT 'glide-display.vcxproj'))) {
+            throw "No $env:PROJECT in this ref of the source"
+          }
       - name: MSBuild
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         with:
@@ -66,6 +80,7 @@ jobs:
               (Test-Path (Join-Path $_.FullName 'um\iddcx\1.11\IddCx.h')) } |
             Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
           if (-not $sdk) { throw 'No SDK with the IddCx headers' }
+          "UMDF headers: " + ((Get-ChildItem (Join-Path $kits 'Include\wdf\umdf') -Directory).Name -join ' ')
           "KITS=$kits" >> $env:GITHUB_ENV
           "SDK_VERSION=$($sdk.Name)" >> $env:GITHUB_ENV
       - name: Build
@@ -74,9 +89,9 @@ jobs:
           $now = [DateTime]::UtcNow
           $version = '{0}.{1}.{2}.{3}' -f ($now.Year % 100), $now.Month, $now.Day, $env:GITHUB_RUN_NUMBER
           $date = $now.ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
-          msbuild "$env:SOLUTION" /m /t:Build /p:Configuration=Release /p:Platform=x64 `
+          msbuild "$env:PROJECT\glide-display.sln" /m /t:Build /p:Configuration=Release /p:Platform=x64 `
             /p:WindowsSdkDir="$env:KITS" /p:WindowsTargetPlatformVersion="$env:SDK_VERSION" `
-            /p:UMDF_VERSION_MINOR="$minor" /p:VddDriverVersion="$version" /p:VddDriverDate="$date" `
+            /p:UMDF_VERSION_MINOR="$minor" /p:GlideDriverVersion="$version" /p:GlideDriverDate="$date" `
             /p:EnableInfVerif=false /p:RunApiValidator=false /verbosity:minimal
           if ($LASTEXITCODE -ne 0) { throw 'msbuild failed' }
       - name: Signing certificate
@@ -109,24 +124,26 @@ jobs:
           if (-not $bin) { throw 'No Inf2Cat' }
           $signtool = Join-Path $bin.FullName 'x64\signtool.exe'
           $inf2cat = Join-Path $bin.FullName 'x86\Inf2Cat.exe'
-          $out = 'Virtual Display Driver (HDR)\x64\Release\MttVDD'
+          # The stamped INF and the dll, from the build's package folder.
+          $out = Join-Path $env:PROJECT 'x64\Release\glide-display'
           $pkg = Join-Path $pwd 'package'
           New-Item -ItemType Directory $pkg | Out-Null
-          foreach ($f in 'MttVDD.dll', 'MttVDD.inf', 'vdd_settings.xml') {
+          foreach ($f in 'glide-display.dll', 'glide-display.inf') {
             Copy-Item -LiteralPath (Join-Path $out $f) -Destination $pkg
           }
-          Copy-Item LICENSE (Join-Path $pkg 'LICENSE.txt')
+          Copy-Item (Join-Path $env:PROJECT 'LICENSE.txt') $pkg
+          Select-String -Path (Join-Path $pkg 'glide-display.inf') -Pattern '^DriverVer'
           $sign = { param($file)
             & $signtool sign /sha1 $env:SIGN_THUMBPRINT /fd SHA256 `
               /tr http://timestamp.digicert.com /td SHA256 $file
             if ($LASTEXITCODE -ne 0) { throw "signtool failed on $file" }
           }
           # The dll first: the catalog holds its hash as signed.
-          & $sign (Join-Path $pkg 'MttVDD.dll')
+          & $sign (Join-Path $pkg 'glide-display.dll')
           & $inf2cat /driver:$pkg /os:10_X64 /uselocaltime
           if ($LASTEXITCODE -ne 0) { throw 'Inf2Cat failed' }
-          & $sign (Join-Path $pkg 'MttVDD.cat')
-          foreach ($f in 'MttVDD.dll', 'MttVDD.cat') {
+          & $sign (Join-Path $pkg 'glide-display.cat')
+          foreach ($f in 'glide-display.dll', 'glide-display.cat') {
             $sig = Get-AuthenticodeSignature (Join-Path $pkg $f)
             if ($sig.SignerCertificate.Thumbprint -ne $env:SIGN_THUMBPRINT) {
               throw "$f is not signed by the project's certificate"
