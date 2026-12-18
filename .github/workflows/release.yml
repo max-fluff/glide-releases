@@ -1,7 +1,9 @@
 # Builds glide from its private source (max-fluff/glide), signs it with the
 # project's code signing certificate and publishes it here: the Windows
-# installer, the bare Windows exe and the macOS disk images with glide.app,
-# for Apple silicon and for Intel (cross-compiled on the arm64 runner).
+# installer (with glide's virtual display driver, built by
+# display-driver.yml), the bare Windows exe and the macOS disk images with
+# glide.app, for Apple silicon and for Intel (cross-compiled on the arm64
+# runner).
 #
 # Started by the source repo's scripts/release.sh after it pushes a tag:
 #   gh workflow run release.yml -R max-fluff/glide-releases -f tag=v0.2.0
@@ -40,7 +42,16 @@ env:
   INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
 
 jobs:
+  display:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/display-driver.yml
+    with:
+      ref: ${{ inputs.tag }}
+      optional: true
+
   windows:
+    needs: display
     runs-on: windows-latest
     environment: release
     permissions:
@@ -89,6 +100,12 @@ jobs:
             /tr http://timestamp.digicert.com /td SHA256 `
             target\release\glide.exe target\release\glide-service.exe
           if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
+      - name: Display driver
+        if: needs.display.outputs.built == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: display-driver-x64
+          path: ${{ runner.temp }}/display
       - name: Inno Setup
         run: |
           $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
@@ -105,6 +122,7 @@ jobs:
       - name: Installer
         env:
           TAG: ${{ inputs.tag }}
+          DISPLAY_BUILT: ${{ needs.display.outputs.built }}
         run: |
           if ($env:TAG -match '^v(\d+\.\d+\.\d+)$') {
             $version = $Matches[1]
@@ -114,9 +132,15 @@ jobs:
           }
           $sign = "/Sglide=`$q$env:SIGNTOOL`$q sign /sha1 $env:SIGN_THUMBPRINT /fd SHA256 " +
             "/tr http://timestamp.digicert.com /td SHA256 `$f"
+          # The signed driver package (glide-display.inf, .dll, .cat), when the
+          # tag has the driver.
+          $display = @()
+          if ($env:DISPLAY_BUILT -eq 'true') {
+            $display = @("/DDisplayDir=$env:RUNNER_TEMP\display")
+          }
           & $env:ISCC /Q /DSign $sign "/DAppVersion=$version" `
             "/DExe=$pwd\target\release\glide.exe" `
-            "/DServiceExe=$pwd\target\release\glide-service.exe" "/DOutputDir=$pwd\dist" installer\windows\glide.iss
+            "/DServiceExe=$pwd\target\release\glide-service.exe" @display "/DOutputDir=$pwd\dist" installer\windows\glide.iss
           if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
           Copy-Item target\release\glide.exe dist\glide-windows-x64.exe
           foreach ($f in Get-ChildItem dist\*.exe) {

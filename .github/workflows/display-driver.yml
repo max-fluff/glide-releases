@@ -6,8 +6,9 @@
 #
 # By hand, for any ref of the source:
 #   gh workflow run display-driver.yml -R max-fluff/glide-releases -f ref=<branch, tag or commit>
-# release.yml calls it for the tag it releases and puts the package into the
-# Windows installer.
+# release.yml calls it for the tag it releases, with optional set (a tag from
+# before the driver builds without it), and puts the package into the Windows
+# installer.
 #
 # Secrets, in the "release" environment (deployments from main only):
 #   GLIDE_SOURCE_KEY      read-only deploy key of max-fluff/glide
@@ -27,6 +28,14 @@ on:
         description: "Branch, tag or commit of max-fluff/glide"
         type: string
         required: true
+      optional:
+        description: "A ref without the driver is not an error: nothing is built"
+        type: boolean
+        default: false
+    outputs:
+      built:
+        description: "true when the package was built and uploaded"
+        value: ${{ jobs.x64.outputs.built }}
 
 permissions: {}
 
@@ -44,6 +53,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+    outputs:
+      built: ${{ steps.project.outputs.built }}
     steps:
       - name: Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,15 +64,24 @@ jobs:
           ssh-key: ${{ secrets.GLIDE_SOURCE_KEY }}
           persist-credentials: false
       - name: Project
+        id: project
+        env:
+          OPTIONAL: ${{ inputs.optional }}
         run: |
-          if (-not (Test-Path (Join-Path $env:PROJECT 'glide-display.vcxproj'))) {
+          if (Test-Path (Join-Path $env:PROJECT 'glide-display.vcxproj')) {
+            "built=true" >> $env:GITHUB_OUTPUT
+          } elseif ($env:OPTIONAL -eq 'true') {
+            "No $env:PROJECT in this ref of the source: nothing to build"
+          } else {
             throw "No $env:PROJECT in this ref of the source"
           }
       - name: MSBuild
+        if: steps.project.outputs.built == 'true'
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
         with:
           msbuild-architecture: x64
       - name: Windows SDK and WDK
+        if: steps.project.outputs.built == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($url in @($env:SDK_URL, $env:WDK_URL)) {
@@ -84,6 +104,7 @@ jobs:
           "KITS=$kits" >> $env:GITHUB_ENV
           "SDK_VERSION=$($sdk.Name)" >> $env:GITHUB_ENV
       - name: Build
+        if: steps.project.outputs.built == 'true'
         run: |
           $minor = ($env:UMDF_VERSION -split '\.')[1]
           $now = [DateTime]::UtcNow
@@ -95,6 +116,7 @@ jobs:
             /p:EnableInfVerif=false /p:RunApiValidator=false /verbosity:minimal
           if ($LASTEXITCODE -ne 0) { throw 'msbuild failed' }
       - name: Signing certificate
+        if: steps.project.outputs.built == 'true'
         env:
           P12: ${{ secrets.SIGNING_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
@@ -115,6 +137,7 @@ jobs:
           $store.Close()
           "SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
       - name: Sign
+        if: steps.project.outputs.built == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = Get-ChildItem (Join-Path $env:KITS 'bin') -Directory |
@@ -151,6 +174,7 @@ jobs:
           }
           Get-ChildItem $pkg | Format-Table Name, Length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.project.outputs.built == 'true'
         with:
           name: display-driver-x64
           path: package/*
